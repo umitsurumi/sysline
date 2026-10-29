@@ -1,12 +1,72 @@
-use std::process::Command;
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
+use std::{fs, path::PathBuf};
+
+struct ConfigDir(PathBuf);
+static NEXT_CONFIG_DIR: AtomicU64 = AtomicU64::new(0);
+
+impl ConfigDir {
+    fn new() -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "sysline-test-{}-{}-{}",
+            std::process::id(),
+            NEXT_CONFIG_DIR.fetch_add(1, Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_sysline"));
+        command.env("XDG_CONFIG_HOME", &self.0);
+        command
+    }
+
+    fn write(&self, text: &str) {
+        fs::create_dir_all(self.0.join("sysline")).unwrap();
+        fs::write(self.0.join("sysline/config.toml"), text).unwrap();
+    }
+}
+
+impl Drop for ConfigDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn assert_swap_only(output: &Output) {
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let stderr = std::str::from_utf8(&output.stderr).unwrap();
+    assert!(stdout.starts_with("SWP "), "{output:?}");
+    assert_eq!(stdout.len(), 11, "{output:?}");
+    assert_eq!(output.status.code(), Some(0));
+    if stdout == "SWP    --G\n" {
+        assert!(stderr.contains("SWP: "), "{output:?}");
+    } else {
+        let value = stdout
+            .strip_prefix("SWP ")
+            .unwrap()
+            .strip_suffix("G\n")
+            .unwrap()
+            .trim();
+        assert!(
+            value == "++++" || value.parse::<f64>().is_ok_and(|number| number >= 0.0),
+            "{output:?}"
+        );
+        assert!(stderr.is_empty(), "{output:?}");
+    }
+}
 
 #[test]
 fn prints_one_status_line_and_exits_zero_within_two_seconds() {
     let started = Instant::now();
-    let output = Command::new(env!("CARGO_BIN_EXE_sysline"))
-        .output()
-        .expect("failed to run sysline");
+    let config = ConfigDir::new();
+    let output = config.command().output().expect("failed to run sysline");
     let elapsed = started.elapsed();
 
     assert_eq!(output.status.code(), Some(0));
@@ -21,6 +81,119 @@ fn prints_one_status_line_and_exits_zero_within_two_seconds() {
         "stdout has more than one line: {stdout:?}"
     );
     assert!(is_status_line(line), "unexpected status line: {line:?}");
+    assert!(!config.0.join("sysline").exists());
+}
+
+#[test]
+fn configured_swap_can_be_the_only_metric_without_touching_user_configuration() {
+    let config = ConfigDir::new();
+    config.write("[display]\ncpu = false\nmemory = false\nswap = true\n");
+    let output = config.command().output().unwrap();
+    assert_swap_only(&output);
+}
+
+#[test]
+fn empty_or_unset_xdg_config_home_uses_home_dot_config() {
+    let config = ConfigDir::new();
+    let home_config = config.0.join(".config/sysline");
+    fs::create_dir_all(&home_config).unwrap();
+    fs::write(
+        home_config.join("config.toml"),
+        "[display]\ncpu = false\nmemory = false\nswap = true\n",
+    )
+    .unwrap();
+
+    for empty in [false, true] {
+        let mut command = config.command();
+        command.env("HOME", &config.0);
+        if empty {
+            command.env("XDG_CONFIG_HOME", "");
+        } else {
+            command.env_remove("XDG_CONFIG_HOME");
+        }
+        let output = command.output().unwrap();
+        assert_swap_only(&output);
+    }
+}
+
+#[test]
+fn xdg_configuration_takes_precedence_over_home() {
+    let config = ConfigDir::new();
+    config.write("[display]\ncpu = false\nmemory = false\nswap = true\n");
+    let home_config = config.0.join(".config/sysline");
+    fs::create_dir_all(&home_config).unwrap();
+    fs::write(
+        home_config.join("config.toml"),
+        "[display]\ncpu = false\nswap = false\n",
+    )
+    .unwrap();
+    let output = config.command().env("HOME", &config.0).output().unwrap();
+    assert_swap_only(&output);
+}
+
+#[test]
+fn invalid_configuration_falls_back_without_changing_the_file() {
+    let config = ConfigDir::new();
+    for text in [
+        "[display\n",
+        "[display]\ncpu = false\nmemory = false\nswap = false\n",
+    ] {
+        config.write(text);
+        let output = config.command().output().unwrap();
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            is_status_line(stdout.strip_suffix('\n').unwrap()),
+            "{stdout:?}"
+        );
+        assert_eq!(output.status.code(), Some(0));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("configuration:")
+        );
+        assert_eq!(
+            fs::read_to_string(config.0.join("sysline/config.toml")).unwrap(),
+            text
+        );
+    }
+}
+
+#[test]
+fn unreadable_configuration_falls_back_with_a_diagnostic() {
+    let config = ConfigDir::new();
+    fs::create_dir_all(config.0.join("sysline/config.toml")).unwrap();
+    let output = config.command().output().unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        is_status_line(stdout.strip_suffix('\n').unwrap()),
+        "{stdout:?}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("configuration:")
+    );
+}
+
+#[test]
+fn relative_xdg_config_home_is_reported_without_using_a_relative_file() {
+    let output = ConfigDir::new()
+        .command()
+        .env("XDG_CONFIG_HOME", "relative-config")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        is_status_line(stdout.strip_suffix('\n').unwrap()),
+        "{stdout:?}"
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("absolute path")
+    );
 }
 
 /// `CPU {:>3}% MEM {:>3}%`, where each value is a whole percentage or `--`.

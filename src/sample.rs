@@ -34,3 +34,54 @@ pub fn memory_percent(sys: &mut System) -> Result<f32, String> {
     }
     Ok((sys.used_memory() as f64 / total as f64 * 100.0) as f32)
 }
+
+/// Used swap in bytes; zero is valid even when no swap space is configured.
+pub fn swap_used(sys: &mut System) -> Result<u64, String> {
+    #[cfg(target_os = "macos")]
+    sysctl_readable(c"vm.swapusage")?;
+    sys.refresh_memory();
+    if sys.total_memory() == 0 {
+        return Err("memory data unavailable; cannot read swap".to_string());
+    }
+    Ok(sys.used_swap())
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_readable(name: &std::ffi::CStr) -> Result<(), String> {
+    let mut size = 0;
+    // sysinfo maps a rejected swap query to zero; check access without using
+    // native counters as metric data. Null newp makes this a read-only query.
+    // SAFETY: name is NUL-terminated, size is writable, and no output buffer is passed.
+    let result = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return Err(format!(
+            "swap data unavailable: {}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if size == 0 {
+        return Err("swap data unavailable: empty system response".to_string());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    #[test]
+    fn sysctl_access_is_available_for_system_data_and_reports_an_unavailable_query() {
+        assert!(super::sysctl_readable(c"hw.memsize").is_ok());
+        assert!(
+            super::sysctl_readable(c"sysline.unavailable.swap")
+                .unwrap_err()
+                .contains("swap data unavailable")
+        );
+    }
+}
