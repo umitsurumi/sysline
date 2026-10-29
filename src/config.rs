@@ -6,6 +6,45 @@ use std::path::{Path, PathBuf};
 pub struct Config {
     pub display: Display,
     pub network: Network,
+    pub style: Style,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Style {
+    pub icons: bool,
+    pub colors: bool,
+    pub cpu: Threshold,
+    pub memory: Threshold,
+    pub swap: Threshold,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            icons: false,
+            colors: false,
+            cpu: Threshold {
+                yellow: 70.0,
+                red: 90.0,
+            },
+            memory: Threshold {
+                yellow: 80.0,
+                red: 90.0,
+            },
+            swap: Threshold {
+                yellow: 1.0,
+                red: 4.0,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Threshold {
+    pub yellow: f64,
+    pub red: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -62,6 +101,27 @@ impl Config {
                 .is_none_or(|name| name.trim().is_empty() || name.contains('\0'))
         {
             return Err("manual network mode requires an interface name".to_string());
+        }
+        for (name, threshold, maximum) in [
+            ("CPU", &self.style.cpu, Some(100.0)),
+            ("MEM", &self.style.memory, Some(100.0)),
+            ("SWP", &self.style.swap, None),
+        ] {
+            if !threshold.yellow.is_finite()
+                || !threshold.red.is_finite()
+                || threshold.yellow < 0.0
+                || threshold.yellow >= threshold.red
+                || maximum.is_some_and(|maximum| threshold.red > maximum)
+            {
+                return Err(format!(
+                    "{name} thresholds must be finite, nonnegative, yellow < red{}",
+                    if maximum.is_some() {
+                        ", and at most 100%"
+                    } else {
+                        ""
+                    }
+                ));
+            }
         }
         Ok(())
     }
@@ -143,5 +203,52 @@ mod tests {
         ] {
             assert!(Config::parse(&format!("{prefix}[network]\n{network}\n")).is_err());
         }
+    }
+
+    #[test]
+    fn style_is_opt_in_and_missing_thresholds_keep_the_metric_defaults() {
+        let legacy = Config::default();
+        assert!(!legacy.style.icons && !legacy.style.colors);
+        let config = Config::parse("[style]\nicons=true\ncolors=true\n").unwrap();
+        assert!(config.style.icons && config.style.colors);
+        assert_eq!(
+            config.style.cpu,
+            super::Threshold {
+                yellow: 70.0,
+                red: 90.0
+            }
+        );
+        assert_eq!(
+            config.style.memory,
+            super::Threshold {
+                yellow: 80.0,
+                red: 90.0
+            }
+        );
+        assert_eq!(
+            config.style.swap,
+            super::Threshold {
+                yellow: 1.0,
+                red: 4.0
+            }
+        );
+    }
+
+    #[test]
+    fn style_thresholds_reject_reversed_out_of_range_and_nonfinite_values() {
+        for (metric, yellow, red) in [
+            ("cpu", "90", "70"),
+            ("memory", "90", "90"),
+            ("cpu", "-1", "90"),
+            ("memory", "80", "101"),
+            ("swap", "-1", "4"),
+            ("swap", "1", "inf"),
+            ("swap", "nan", "4"),
+        ] {
+            let text = format!("[style.{metric}]\nyellow={yellow}\nred={red}\n");
+            assert!(Config::parse(&text).is_err(), "accepted {text:?}");
+        }
+        Config::parse("[style.cpu]\nyellow=0\nred=100\n[style.swap]\nyellow=0\nred=12.5\n")
+            .unwrap();
     }
 }

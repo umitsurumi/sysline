@@ -137,6 +137,7 @@ fn invalid_configuration_falls_back_without_changing_the_file() {
     for text in [
         "[display\n",
         "[display]\ncpu = false\nmemory = false\nswap = false\n",
+        "[style.cpu]\nyellow = 90\nred = 70\n",
     ] {
         config.write(text);
         let output = config.command().output().unwrap();

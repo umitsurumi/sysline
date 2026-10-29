@@ -1,25 +1,80 @@
-use crate::config::Config;
+use crate::config::{Config, Threshold};
 use crate::sample::Samples;
+
+pub const CPU_ICON: &str = " \u{f4bc} ";
+pub const MEMORY_ICON: &str = " \u{efc5} ";
+pub const SWAP_ICON: &str = " \u{f0ec} ";
+pub const DOWNLOAD_ICON: &str = " \u{f019} ";
+pub const UPLOAD_ICON: &str = " \u{f093} ";
 
 pub fn format_configured(config: &Config, samples: &Samples) -> String {
     let mut segments = Vec::new();
     if config.display.cpu {
-        segments.push(format!("CPU {:>3}%", field(samples.cpu)));
+        segments.push(styled(
+            format!(
+                "{} {:>3}%",
+                label(config.style.icons, "CPU", CPU_ICON),
+                field(samples.cpu)
+            ),
+            config.style.colors,
+            percent(samples.cpu).map(f64::from),
+            &config.style.cpu,
+        ));
     }
     if config.display.memory {
-        segments.push(format!("MEM {:>3}%", field(samples.memory)));
+        segments.push(styled(
+            format!(
+                "{} {:>3}%",
+                label(config.style.icons, "MEM", MEMORY_ICON),
+                field(samples.memory)
+            ),
+            config.style.colors,
+            percent(samples.memory).map(f64::from),
+            &config.style.memory,
+        ));
     }
     if config.display.swap {
-        segments.push(format!("SWP {}", swap_field(samples.swap)));
+        segments.push(styled(
+            format!(
+                "{} {}",
+                label(config.style.icons, "SWP", SWAP_ICON),
+                swap_field(samples.swap)
+            ),
+            config.style.colors,
+            samples.swap.map(|bytes| bytes as f64 / 1_073_741_824.0),
+            &config.style.swap,
+        ));
     }
     if config.display.network {
         segments.push(format!(
-            "DOWN {} UP {}",
+            "{} {} {} {}",
+            label(config.style.icons, "DOWN", DOWNLOAD_ICON),
             network_field(samples.network.map(|rate| rate.download)),
+            label(config.style.icons, "UP", UPLOAD_ICON),
             network_field(samples.network.map(|rate| rate.upload))
         ));
     }
     segments.join(" ")
+}
+
+fn label(icons: bool, text: &'static str, icon: &'static str) -> &'static str {
+    if icons { icon } else { text }
+}
+
+fn styled(segment: String, enabled: bool, value: Option<f64>, threshold: &Threshold) -> String {
+    let color = if enabled {
+        match value {
+            Some(value) if value >= threshold.red => Some("red"),
+            Some(value) if value >= threshold.yellow => Some("yellow"),
+            _ => None,
+        }
+    } else {
+        None
+    };
+    match color {
+        Some(color) => format!("#[push-default]#[fg={color}]{segment}#[default]#[pop-default]"),
+        None => segment,
+    }
 }
 
 pub fn swap_field(bytes: Option<u64>) -> String {
@@ -57,10 +112,16 @@ pub fn network_field(bytes_per_second: Option<f64>) -> String {
 }
 
 fn field(value: Option<f32>) -> String {
-    match value.filter(|v| !v.is_nan()) {
-        Some(v) => (v.clamp(0.0, 100.0).round() as u8).to_string(),
+    match percent(value) {
+        Some(v) => (v.round() as u8).to_string(),
         None => "--".to_string(),
     }
+}
+
+fn percent(value: Option<f32>) -> Option<f32> {
+    value
+        .filter(|value| !value.is_nan())
+        .map(|value| value.clamp(0.0, 100.0))
 }
 
 #[cfg(test)]
@@ -78,6 +139,210 @@ mod tests {
                 ..Samples::default()
             },
         )
+    }
+
+    #[test]
+    fn cpu_thresholds_color_at_the_boundary_and_restore_the_callers_style() {
+        let mut config = Config::default();
+        config.display.memory = false;
+        config.style.colors = true;
+        for (cpu, expected) in [
+            (69.9, "CPU  70%"),
+            (
+                70.0,
+                "#[push-default]#[fg=yellow]CPU  70%#[default]#[pop-default]",
+            ),
+            (
+                89.9,
+                "#[push-default]#[fg=yellow]CPU  90%#[default]#[pop-default]",
+            ),
+            (
+                90.0,
+                "#[push-default]#[fg=red]CPU  90%#[default]#[pop-default]",
+            ),
+        ] {
+            assert_eq!(
+                super::format_configured(
+                    &config,
+                    &Samples {
+                        cpu: Some(cpu),
+                        ..Samples::default()
+                    }
+                ),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn memory_and_swap_have_separate_limits_and_invalid_values_never_alert() {
+        let mut config = Config::default();
+        config.display.swap = true;
+        config.display.network = true;
+        config.style.colors = true;
+        let line = super::format_configured(
+            &config,
+            &Samples {
+                cpu: None,
+                memory: Some(80.0),
+                swap: Some(4_294_967_296),
+                network: Some(crate::network::NetworkRate {
+                    download: f64::MAX,
+                    upload: 0.0,
+                }),
+            },
+        );
+        assert_eq!(
+            line,
+            "CPU  --% #[push-default]#[fg=yellow]MEM  80%#[default]#[pop-default] #[push-default]#[fg=red]SWP   4.0G#[default]#[pop-default] DOWN   ++++G/s UP    0.0B/s"
+        );
+        assert!(
+            !super::format_configured(
+                &config,
+                &Samples {
+                    cpu: Some(f32::NAN),
+                    ..Samples::default()
+                }
+            )
+            .contains("#[")
+        );
+        config.style.colors = false;
+        assert!(
+            !super::format_configured(
+                &config,
+                &Samples {
+                    cpu: Some(100.0),
+                    memory: Some(100.0),
+                    swap: Some(u64::MAX),
+                    ..Samples::default()
+                }
+            )
+            .contains("#[")
+        );
+    }
+
+    #[test]
+    fn icon_labels_preserve_metric_order_and_have_one_space_on_each_side() {
+        let mut config = Config::default();
+        config.display.swap = true;
+        config.display.network = true;
+        config.style.icons = true;
+        let line = super::format_configured(&config, &Samples::default());
+        assert_eq!(
+            line,
+            " \u{f4bc}   --%  \u{efc5}   --%  \u{f0ec}     --G  \u{f019}      --B/s  \u{f093}      --B/s"
+        );
+    }
+
+    #[test]
+    fn memory_and_swap_alert_at_each_boundary_and_honor_custom_limits() {
+        let mut config = Config::default();
+        config.display.cpu = false;
+        config.style.colors = true;
+        for (memory, expected_color) in [
+            (79.9, None),
+            (80.0, Some("yellow")),
+            (89.9, Some("yellow")),
+            (90.0, Some("red")),
+        ] {
+            let line = super::format_configured(
+                &config,
+                &Samples {
+                    memory: Some(memory),
+                    ..Samples::default()
+                },
+            );
+            assert_eq!(line.contains("fg=yellow"), expected_color == Some("yellow"));
+            assert_eq!(line.contains("fg=red"), expected_color == Some("red"));
+        }
+        config.display.memory = false;
+        config.display.swap = true;
+        for (swap, expected_color) in [
+            (1_073_741_823, None),
+            (1_073_741_824, Some("yellow")),
+            (4_294_967_295, Some("yellow")),
+            (4_294_967_296, Some("red")),
+        ] {
+            let line = super::format_configured(
+                &config,
+                &Samples {
+                    swap: Some(swap),
+                    ..Samples::default()
+                },
+            );
+            assert_eq!(line.contains("fg=yellow"), expected_color == Some("yellow"));
+            assert_eq!(line.contains("fg=red"), expected_color == Some("red"));
+        }
+        config.style.swap = crate::config::Threshold {
+            yellow: 2.0,
+            red: 8.0,
+        };
+        let line = super::format_configured(
+            &config,
+            &Samples {
+                swap: Some(4_294_967_296),
+                ..Samples::default()
+            },
+        );
+        assert!(line.contains("fg=yellow"));
+        assert!(!line.contains("fg=red"));
+    }
+
+    fn visible_columns(line: &str) -> usize {
+        let mut chars = line.chars().peekable();
+        let mut columns = 0;
+        while let Some(ch) = chars.next() {
+            if ch == '#' && chars.peek() == Some(&'[') {
+                for ch in chars.by_ref() {
+                    if ch == ']' {
+                        break;
+                    }
+                }
+            } else {
+                // Output contains ASCII plus the five one-cell Nerd Font glyphs.
+                columns += 1;
+            }
+        }
+        columns
+    }
+
+    #[test]
+    fn visible_width_is_stable_across_icons_colors_values_and_units() {
+        let mut config = Config::default();
+        config.display.swap = true;
+        config.display.network = true;
+        let states = [
+            Samples::default(),
+            Samples {
+                cpu: Some(0.0),
+                memory: Some(80.0),
+                swap: Some(0),
+                network: Some(crate::network::NetworkRate {
+                    download: 0.0,
+                    upload: 1024.0,
+                }),
+            },
+            Samples {
+                cpu: Some(100.0),
+                memory: Some(100.0),
+                swap: Some(u64::MAX),
+                network: Some(crate::network::NetworkRate {
+                    download: f64::MAX,
+                    upload: 1_073_741_824.0,
+                }),
+            },
+        ];
+        for icons in [false, true] {
+            config.style.icons = icons;
+            for colors in [false, true] {
+                config.style.colors = colors;
+                for samples in &states {
+                    let line = super::format_configured(&config, samples);
+                    assert_eq!(visible_columns(&line), 56, "{line:?}");
+                    assert!(visible_columns(&line) + "  12:34 29-Oct-26".len() <= 80);
+                }
+            }
+        }
     }
 
     #[test]
