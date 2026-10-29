@@ -196,6 +196,64 @@ fn relative_xdg_config_home_is_reported_without_using_a_relative_file() {
     );
 }
 
+#[test]
+fn cpu_and_network_share_one_sampling_window() {
+    let config = ConfigDir::new();
+    config.write("[display]\nnetwork = true\n");
+    let started = Instant::now();
+    let output = config.command().output().unwrap();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let line = stdout.strip_suffix('\n').unwrap();
+    assert!(is_status_line(&line[..17]), "{line:?}");
+    assert_eq!(line.len(), 45, "{line:?}");
+    assert!(line[17..].starts_with(" DOWN "));
+    assert!(line[17..].contains(" UP "));
+    assert!(!line.contains('\n'));
+}
+
+#[test]
+fn a_missing_manual_interface_keeps_its_fields_and_other_metrics() {
+    let config = ConfigDir::new();
+    config.write("[display]\ncpu = false\nnetwork = true\n[network]\nmode = 'manual'\ninterface = 'sysline-interface-does-not-exist'\n");
+    let output = config.command().output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(stdout.starts_with("MEM "));
+    assert!(
+        stdout.ends_with("% DOWN     --B/s UP     --B/s\n"),
+        "{stdout:?}"
+    );
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("is unavailable")
+    );
+
+    config.write("[display]\ncpu = false\nmemory = false\nnetwork = true\n[network]\nmode = 'manual'\ninterface = 'sysline-interface-does-not-exist'\n");
+    let output = config.command().output().unwrap();
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "DOWN     --B/s UP     --B/s\n"
+    );
+}
+
+#[test]
+fn missing_manual_interface_name_is_a_configuration_error() {
+    let config = ConfigDir::new();
+    config.write("[display]\nnetwork = true\n[network]\nmode = 'manual'\n");
+    let output = config.command().output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert!(is_status_line(stdout.strip_suffix('\n').unwrap()));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("manual network mode requires an interface name")
+    );
+}
+
 /// `CPU {:>3}% MEM {:>3}%`, where each value is a whole percentage or `--`.
 fn is_status_line(line: &str) -> bool {
     line.is_ascii()

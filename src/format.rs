@@ -1,20 +1,23 @@
 use crate::config::Config;
+use crate::sample::Samples;
 
-pub fn format_configured(
-    config: &Config,
-    cpu: Option<f32>,
-    mem: Option<f32>,
-    swap: Option<u64>,
-) -> String {
+pub fn format_configured(config: &Config, samples: &Samples) -> String {
     let mut segments = Vec::new();
     if config.display.cpu {
-        segments.push(format!("CPU {:>3}%", field(cpu)));
+        segments.push(format!("CPU {:>3}%", field(samples.cpu)));
     }
     if config.display.memory {
-        segments.push(format!("MEM {:>3}%", field(mem)));
+        segments.push(format!("MEM {:>3}%", field(samples.memory)));
     }
     if config.display.swap {
-        segments.push(format!("SWP {}", swap_field(swap)));
+        segments.push(format!("SWP {}", swap_field(samples.swap)));
+    }
+    if config.display.network {
+        segments.push(format!(
+            "DOWN {} UP {}",
+            network_field(samples.network.map(|rate| rate.download)),
+            network_field(samples.network.map(|rate| rate.upload))
+        ));
     }
     segments.join(" ")
 }
@@ -33,6 +36,26 @@ pub fn swap_field(bytes: Option<u64>) -> String {
     }
 }
 
+pub fn network_field(bytes_per_second: Option<f64>) -> String {
+    let Some(mut value) = bytes_per_second.filter(|value| value.is_finite() && *value >= 0.0)
+    else {
+        return "    --B/s".to_string();
+    };
+    let units = ['B', 'K', 'M', 'G'];
+    let mut unit = 0;
+    while unit < units.len() - 1 && (value * 10.0).round() / 10.0 >= 1024.0 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let value = (value * 10.0).round() / 10.0;
+    let number = format!("{value:.1}");
+    if number.len() > 6 {
+        format!("  ++++{}/s", units[unit])
+    } else {
+        format!("{number:>6}{}/s", units[unit])
+    }
+}
+
 fn field(value: Option<f32>) -> String {
     match value.filter(|v| !v.is_nan()) {
         Some(v) => (v.clamp(0.0, 100.0).round() as u8).to_string(),
@@ -44,9 +67,17 @@ fn field(value: Option<f32>) -> String {
 mod tests {
     use super::swap_field;
     use crate::config::{Config, Display};
+    use crate::sample::Samples;
 
     fn format_line(cpu: Option<f32>, mem: Option<f32>) -> String {
-        super::format_configured(&Config::default(), cpu, mem, None)
+        super::format_configured(
+            &Config::default(),
+            &Samples {
+                cpu,
+                memory: mem,
+                ..Samples::default()
+            },
+        )
     }
 
     #[test]
@@ -56,14 +87,31 @@ mod tests {
                 cpu: false,
                 memory: true,
                 swap: true,
+                network: false,
             },
+            ..Config::default()
         };
         assert_eq!(
-            super::format_configured(&config, Some(12.0), Some(43.0), Some(0)),
+            super::format_configured(
+                &config,
+                &Samples {
+                    cpu: Some(12.0),
+                    memory: Some(43.0),
+                    swap: Some(0),
+                    ..Samples::default()
+                }
+            ),
             "MEM  43% SWP   0.0G"
         );
         assert_eq!(
-            super::format_configured(&Config::default(), Some(12.0), Some(43.0), None),
+            super::format_configured(
+                &Config::default(),
+                &Samples {
+                    cpu: Some(12.0),
+                    memory: Some(43.0),
+                    ..Samples::default()
+                }
+            ),
             "CPU  12% MEM  43%"
         );
     }
@@ -119,5 +167,66 @@ mod tests {
     fn shows_dashes_for_both_when_both_are_invalid() {
         assert_eq!(format_line(None, None), "CPU  --% MEM  --%");
         assert_eq!(format_line(Some(f32::NAN), None), "CPU  --% MEM  --%");
+    }
+
+    #[test]
+    fn network_rates_use_binary_byte_units_with_one_decimal() {
+        assert_eq!(super::network_field(Some(0.0)), "   0.0B/s");
+        assert_eq!(super::network_field(Some(1023.0)), "1023.0B/s");
+        assert_eq!(super::network_field(Some(1024.0)), "   1.0K/s");
+        assert_eq!(super::network_field(Some(1_310_720.0)), "   1.3M/s");
+        assert_eq!(super::network_field(Some(1_073_741_824.0)), "   1.0G/s");
+        assert_eq!(super::network_field(Some(1023.96)), "   1.0K/s");
+    }
+
+    #[test]
+    fn invalid_and_excessive_rates_keep_the_same_width() {
+        for rate in [None, Some(f64::NAN), Some(f64::INFINITY), Some(-1.0)] {
+            assert_eq!(super::network_field(rate), "    --B/s");
+        }
+        assert_eq!(super::network_field(Some(f64::MAX)), "  ++++G/s");
+    }
+
+    #[test]
+    fn enabled_network_fields_remain_in_order_and_keep_the_total_width() {
+        let config = Config {
+            display: Display {
+                cpu: true,
+                memory: true,
+                swap: true,
+                network: true,
+            },
+            ..Config::default()
+        };
+        let samples = Samples {
+            cpu: Some(12.0),
+            memory: Some(43.0),
+            swap: Some(0),
+            network: Some(crate::network::NetworkRate {
+                download: 1_048_576.0,
+                upload: 2048.0,
+            }),
+        };
+        let line = super::format_configured(&config, &samples);
+        assert_eq!(
+            line,
+            "CPU  12% MEM  43% SWP   0.0G DOWN    1.0M/s UP    2.0K/s"
+        );
+        let missing = super::format_configured(&config, &Samples::default());
+        let large = super::format_configured(
+            &config,
+            &Samples {
+                cpu: Some(100.0),
+                memory: Some(100.0),
+                swap: Some(u64::MAX),
+                network: Some(crate::network::NetworkRate {
+                    download: f64::MAX,
+                    upload: 1023.0,
+                }),
+            },
+        );
+        assert_eq!(line.len(), missing.len());
+        assert_eq!(line.len(), large.len());
+        assert!(line.len() + "  12:34 29-Oct-26".len() <= 80);
     }
 }

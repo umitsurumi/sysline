@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub display: Display,
+    pub network: Network,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -13,6 +14,7 @@ pub struct Display {
     pub cpu: bool,
     pub memory: bool,
     pub swap: bool,
+    pub network: bool,
 }
 
 impl Default for Display {
@@ -21,8 +23,24 @@ impl Default for Display {
             cpu: true,
             memory: true,
             swap: false,
+            network: false,
         }
     }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Network {
+    pub mode: NetworkMode,
+    pub interface: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum NetworkMode {
+    #[default]
+    Auto,
+    Manual,
 }
 
 impl Config {
@@ -33,8 +51,17 @@ impl Config {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !(self.display.cpu || self.display.memory || self.display.swap) {
+        if !(self.display.cpu || self.display.memory || self.display.swap || self.display.network) {
             return Err("at least one metric must be enabled".to_string());
+        }
+        if self.network.mode == NetworkMode::Manual
+            && self
+                .network
+                .interface
+                .as_deref()
+                .is_none_or(|name| name.trim().is_empty() || name.contains('\0'))
+        {
+            return Err("manual network mode requires an interface name".to_string());
         }
         Ok(())
     }
@@ -77,10 +104,12 @@ mod tests {
                 cpu: false,
                 memory: true,
                 swap: true,
+                network: false,
             }
         );
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(!Config::default().display.swap);
+        assert!(!Config::default().display.network);
     }
 
     #[test]
@@ -93,6 +122,26 @@ mod tests {
             "[display\n",
         ] {
             assert!(Config::parse(text).is_err(), "accepted {text:?}");
+        }
+    }
+
+    #[test]
+    fn network_can_be_the_only_metric_and_manual_mode_requires_one_name() {
+        let prefix = "[display]\ncpu=false\nmemory=false\nnetwork=true\n";
+        let auto = Config::parse(prefix).unwrap();
+        assert_eq!(auto.network.mode, super::NetworkMode::Auto);
+        let manual = Config::parse(&format!(
+            "{prefix}[network]\nmode='manual'\ninterface='en0'\n"
+        ))
+        .unwrap();
+        assert_eq!(manual.network.interface.as_deref(), Some("en0"));
+        for network in [
+            "mode='manual'",
+            "mode='manual'\ninterface=' '",
+            "mode='other'",
+            "mode='manual'\ninterface=['en0','en1']",
+        ] {
+            assert!(Config::parse(&format!("{prefix}[network]\n{network}\n")).is_err());
         }
     }
 }

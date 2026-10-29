@@ -1,16 +1,65 @@
 use std::thread;
 use std::time::Duration;
 
+use crate::{
+    config::Config,
+    network::{NetworkRate, NetworkSample},
+};
 use sysinfo::System;
 
 /// Gap between the two CPU refreshes. `sysinfo` needs at least 200ms; a full
 /// second smooths the reading so a momentary spike doesn't dominate it.
-const CPU_SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
+
+#[derive(Clone, Debug, Default)]
+pub struct Samples {
+    pub cpu: Option<f32>,
+    pub memory: Option<f32>,
+    pub swap: Option<u64>,
+    pub network: Option<NetworkRate>,
+}
+
+pub fn sample(config: &Config) -> Samples {
+    let mut system = System::new();
+    if config.display.cpu {
+        system.refresh_cpu_usage();
+    }
+    let network = if config.display.network {
+        report("NET", NetworkSample::start(&config.network))
+    } else {
+        None
+    };
+    if config.display.cpu || network.is_some() {
+        thread::sleep(SAMPLE_INTERVAL);
+    }
+    Samples {
+        cpu: if config.display.cpu {
+            report("CPU", cpu_percent(&mut system))
+        } else {
+            None
+        },
+        network: network.and_then(|sample| report("NET", sample.finish())),
+        memory: if config.display.memory {
+            report("MEM", memory_percent(&mut system))
+        } else {
+            None
+        },
+        swap: if config.display.swap {
+            report("SWP", swap_used(&mut system))
+        } else {
+            None
+        },
+    }
+}
+
+fn report<T>(label: &str, sample: Result<T, String>) -> Option<T> {
+    sample
+        .map_err(|reason| eprintln!("sysline: {label}: {reason}"))
+        .ok()
+}
 
 /// Overall CPU usage across all cores, as a percentage.
-pub fn cpu_percent(sys: &mut System) -> Result<f32, String> {
-    sys.refresh_cpu_usage();
-    thread::sleep(CPU_SAMPLE_INTERVAL);
+fn cpu_percent(sys: &mut System) -> Result<f32, String> {
     sys.refresh_cpu_usage();
     // sysinfo leaves the CPU list empty (and reports 0%) when it can't read CPU data.
     if sys.cpus().is_empty() {
