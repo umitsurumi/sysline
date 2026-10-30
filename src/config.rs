@@ -1,7 +1,9 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub display: Display,
@@ -9,7 +11,7 @@ pub struct Config {
     pub style: Style,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Style {
     pub icons: bool,
@@ -40,14 +42,35 @@ impl Default for Style {
     }
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Threshold {
     pub yellow: f64,
     pub red: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+impl Threshold {
+    pub fn validate(&self, maximum: Option<f64>) -> Result<(), String> {
+        if !self.yellow.is_finite()
+            || !self.red.is_finite()
+            || self.yellow < 0.0
+            || self.yellow >= self.red
+            || maximum.is_some_and(|maximum| self.red > maximum)
+        {
+            return Err(format!(
+                "thresholds must be finite, nonnegative, yellow < red{}",
+                if maximum.is_some() {
+                    ", and at most 100%"
+                } else {
+                    ""
+                }
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Display {
     pub cpu: bool,
@@ -67,14 +90,14 @@ impl Default for Display {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Network {
     pub mode: NetworkMode,
     pub interface: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum NetworkMode {
     #[default]
@@ -83,6 +106,14 @@ pub enum NetworkMode {
 }
 
 impl Config {
+    pub fn new_configuration() -> Self {
+        let mut config = Self::default();
+        config.display.swap = true;
+        config.display.network = true;
+        config.style.colors = true;
+        config
+    }
+
     pub fn parse(text: &str) -> Result<Self, String> {
         let config: Self = toml::from_str(text).map_err(|error| error.to_string())?;
         config.validate()?;
@@ -107,21 +138,9 @@ impl Config {
             ("MEM", &self.style.memory, Some(100.0)),
             ("SWP", &self.style.swap, None),
         ] {
-            if !threshold.yellow.is_finite()
-                || !threshold.red.is_finite()
-                || threshold.yellow < 0.0
-                || threshold.yellow >= threshold.red
-                || maximum.is_some_and(|maximum| threshold.red > maximum)
-            {
-                return Err(format!(
-                    "{name} thresholds must be finite, nonnegative, yellow < red{}",
-                    if maximum.is_some() {
-                        ", and at most 100%"
-                    } else {
-                        ""
-                    }
-                ));
-            }
+            threshold
+                .validate(maximum)
+                .map_err(|error| format!("{name} {error}"))?;
         }
         Ok(())
     }
@@ -149,6 +168,37 @@ pub fn read(path: &Path) -> Result<Option<Config>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("{}: {error}", path.display())),
     }
+}
+
+pub fn save(path: &Path, config: &Config) -> Result<(), String> {
+    config.validate()?;
+    let text = toml::to_string_pretty(config).map_err(|error| error.to_string())?;
+    let parent = path.parent().ok_or("configuration path has no parent")?;
+    std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+    let temporary = parent.join(format!(
+        ".sysline-{}-{}-{}.tmp",
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?
+            .as_nanos()
+    ));
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temporary)
+        .map_err(|error| error.to_string())?;
+    let result = (|| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temporary);
+    }
+    result.map_err(|error: std::io::Error| format!("{}: {error}", path.display()))
 }
 
 #[cfg(test)]
@@ -250,5 +300,45 @@ mod tests {
         }
         Config::parse("[style.cpu]\nyellow=0\nred=100\n[style.swap]\nyellow=0\nred=12.5\n")
             .unwrap();
+    }
+
+    #[test]
+    fn saved_configuration_roundtrips_and_failed_updates_preserve_the_destination() {
+        let root = std::env::temp_dir().join(format!(
+            "sysline-save-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = root.join("sysline/config.toml");
+        let mut config = Config::default();
+        super::save(&path, &config).unwrap();
+        config.display.swap = true;
+        config.style.icons = true;
+        super::save(&path, &config).unwrap();
+        assert_eq!(super::read(&path).unwrap(), Some(config.clone()));
+        let previous = std::fs::read(&path).unwrap();
+        config.style.cpu.red = config.style.cpu.yellow;
+        assert!(super::save(&path, &config).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+        config.style.cpu.red = 90.0;
+        let directory = root.join("blocked");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::write(directory.join("original"), "unchanged").unwrap();
+        assert!(super::save(&directory, &config).is_err());
+        assert_eq!(
+            std::fs::read_to_string(directory.join("original")).unwrap(),
+            "unchanged"
+        );
+        assert!(!std::fs::read_dir(&root).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with(".tmp")
+        }));
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -63,6 +63,37 @@ fn assert_swap_only(output: &Output) {
 }
 
 #[test]
+fn configure_refuses_non_interactive_input_without_writing_configuration() {
+    let directory = ConfigDir::new();
+    let started = Instant::now();
+    let output = directory.command().arg("configure").output().unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("交互终端")
+    );
+    assert!(started.elapsed() < Duration::from_secs(1));
+    assert!(!directory.0.join("sysline").exists());
+}
+
+#[test]
+fn help_and_unknown_arguments_never_run_the_status_sampler() {
+    let directory = ConfigDir::new();
+    let help = directory.command().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8(help.stdout).unwrap().contains("用法"));
+    for arguments in [vec!["unknown"], vec!["configure", "unexpected"]] {
+        let output = directory.command().args(arguments).output().unwrap();
+        assert_eq!(output.status.code(), Some(2));
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8(output.stderr).unwrap().contains("用法"));
+    }
+    assert!(!directory.0.join("sysline").exists());
+}
+
+#[test]
 fn prints_one_status_line_and_exits_zero_within_two_seconds() {
     let started = Instant::now();
     let config = ConfigDir::new();

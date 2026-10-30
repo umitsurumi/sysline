@@ -7,6 +7,13 @@ pub const SWAP_ICON: &str = " \u{f0ec} ";
 pub const DOWNLOAD_ICON: &str = " \u{f019} ";
 pub const UPLOAD_ICON: &str = " \u{f093} ";
 
+pub fn format_preview(config: &Config, samples: &Samples) -> String {
+    format_configured(config, samples)
+        .replace("#[push-default]#[fg=yellow]", "\x1b[33m")
+        .replace("#[push-default]#[fg=red]", "\x1b[31m")
+        .replace("#[default]#[pop-default]", "\x1b[39m")
+}
+
 pub fn format_configured(config: &Config, samples: &Samples) -> String {
     let mut segments = Vec::new();
     if config.display.cpu {
