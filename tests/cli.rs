@@ -24,6 +24,7 @@ impl ConfigDir {
     fn command(&self) -> Command {
         let mut command = Command::new(env!("CARGO_BIN_EXE_sysline"));
         command.env("XDG_CONFIG_HOME", &self.0);
+        command.env("LC_ALL", "en_US.UTF-8");
         command
     }
 
@@ -64,31 +65,74 @@ fn assert_swap_only(output: &Output) {
 
 #[test]
 fn configure_refuses_non_interactive_input_without_writing_configuration() {
-    let directory = ConfigDir::new();
-    let started = Instant::now();
-    let output = directory.command().arg("configure").output().unwrap();
-    assert!(!output.status.success(), "{output:?}");
-    assert!(output.stdout.is_empty(), "{output:?}");
-    assert!(
-        String::from_utf8(output.stderr)
-            .unwrap()
-            .contains("交互终端")
-    );
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(!directory.0.join("sysline").exists());
+    for (locale, expected) in [
+        ("en_US.UTF-8", "interactive terminal"),
+        ("zh_CN.UTF-8", "交互终端"),
+    ] {
+        let directory = ConfigDir::new();
+        let started = Instant::now();
+        let output = directory
+            .command()
+            .env("LC_ALL", locale)
+            .arg("configure")
+            .output()
+            .unwrap();
+        assert!(!output.status.success(), "{output:?}");
+        assert!(output.stdout.is_empty(), "{output:?}");
+        assert!(String::from_utf8(output.stderr).unwrap().contains(expected));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(!directory.0.join("sysline").exists());
+    }
 }
 
 #[test]
 fn help_and_unknown_arguments_never_run_the_status_sampler() {
+    for (locale, expected) in [("en_US.UTF-8", "Usage"), ("zh_CN.UTF-8", "用法")] {
+        let directory = ConfigDir::new();
+        let help = directory
+            .command()
+            .env("LC_ALL", locale)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(help.status.success());
+        assert!(String::from_utf8(help.stdout).unwrap().contains(expected));
+        for arguments in [vec!["unknown"], vec!["configure", "unexpected"]] {
+            let output = directory
+                .command()
+                .env("LC_ALL", locale)
+                .args(arguments)
+                .output()
+                .unwrap();
+            assert_eq!(output.status.code(), Some(2));
+            assert!(output.stdout.is_empty());
+            assert!(String::from_utf8(output.stderr).unwrap().contains(expected));
+        }
+        assert!(!directory.0.join("sysline").exists());
+    }
+}
+
+#[test]
+fn cli_uses_message_locale_priority_and_english_fallback() {
     let directory = ConfigDir::new();
-    let help = directory.command().arg("--help").output().unwrap();
-    assert!(help.status.success());
-    assert!(String::from_utf8(help.stdout).unwrap().contains("用法"));
-    for arguments in [vec!["unknown"], vec!["configure", "unexpected"]] {
-        let output = directory.command().args(arguments).output().unwrap();
-        assert_eq!(output.status.code(), Some(2));
-        assert!(output.stdout.is_empty());
-        assert!(String::from_utf8(output.stderr).unwrap().contains("用法"));
+    for (all, messages, lang, expected) in [
+        ("C", "zh_CN.UTF-8", "zh_CN.UTF-8", "Usage"),
+        ("", "zh_CN.UTF-8", "en_US.UTF-8", "用法"),
+        ("", "", "zh_TW.UTF-8", "用法"),
+        ("fr_FR.UTF-8", "zh_CN.UTF-8", "zh_CN.UTF-8", "Usage"),
+        ("", "", "", "Usage"),
+    ] {
+        let output = directory
+            .command()
+            .env("LC_ALL", all)
+            .env("LC_MESSAGES", messages)
+            .env("LANG", lang)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
+        assert!(output.stderr.is_empty());
     }
     assert!(!directory.0.join("sysline").exists());
 }
