@@ -134,3 +134,7 @@ Automatic mode measures only the selected primary physical interface. When a VPN
 - An unreadable or invalid configuration produces a diagnostic on standard error and falls back to the CPU/MEM defaults. The original file is preserved; rerun the wizard to repair it.
 - With colors enabled, running the status command directly may print markers such as `#[fg=yellow]`. These are styles for tmux to interpret. The wizard preview uses terminal colors.
 - The wizard requires interactive terminal input and output; piping input or redirecting output to a file is not supported. Use the plain `sysline` command in your tmux configuration.
+
+## License
+
+Licensed under the [MIT License](LICENSE).
