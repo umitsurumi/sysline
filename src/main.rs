@@ -23,12 +23,16 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        [argument] if argument == "--version" || argument == "-V" => {
+            println!("sysline {}", env!("CARGO_PKG_VERSION"));
+            ExitCode::SUCCESS
+        }
         [argument] if argument == "--help" || argument == "-h" => {
             println!(
                 "{}",
                 language.text(
-                    "Usage: sysline [configure]\nRun without arguments to show status; configure opens the setup wizard.",
-                    "用法：sysline [configure]\n直接运行显示状态；configure 打开配置向导。",
+                    "Usage: sysline [configure]\nRun without arguments to show status; configure opens the setup wizard.\nOptions: -h, --help (show help), -V, --version (show version)",
+                    "用法：sysline [configure]\n直接运行显示状态；configure 打开配置向导。\n选项：-h, --help（显示帮助），-V, --version（显示版本）",
                 )
             );
             ExitCode::SUCCESS

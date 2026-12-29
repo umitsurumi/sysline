@@ -14,13 +14,37 @@ CPU  12% MEM  43% SWP   1.2G DOWN    1.2M/s UP   32.0K/s
 
 ## 安装
 
-需要 Rust（含 Cargo）和 tmux。下载或克隆本仓库后，在仓库目录运行：
+需要 tmux。可以直接下载预编译程序，或用 Cargo 从源码编译。
+
+### 预编译程序（推荐）
+
+从 [GitHub Releases](https://github.com/umitsurumi/sysline/releases) 下载对应平台的压缩包（以及用于校验的 `SHA256SUMS`）：
+
+| 平台 | 架构 | 压缩包后缀 |
+| --- | --- | --- |
+| macOS | Apple Silicon (`arm64`) | `aarch64-apple-darwin.tar.gz` |
+| macOS | Intel (`x86_64`) | `x86_64-apple-darwin.tar.gz` |
+| Linux | `x86_64`（静态链接） | `x86_64-unknown-linux-musl.tar.gz` |
+| Linux | `arm64`（静态链接） | `aarch64-unknown-linux-musl.tar.gz` |
+
+解压后将 `sysline` 放到 `PATH` 中的目录（或任意固定路径，例如 `~/.local/bin`）：
+
+```sh
+mkdir -p ~/.local/bin
+tar -xzf sysline-v1.0.0-<target>.tar.gz
+cp sysline-v1.0.0-<target>/sysline ~/.local/bin/sysline
+~/.local/bin/sysline --version
+```
+
+### 从源码编译
+
+需要 Rust（含 Cargo）。下载或克隆本仓库后，在仓库目录运行：
 
 ```sh
 cargo install --path . --locked
 ```
 
-以下命令按 Cargo 默认安装路径 `~/.cargo/bin` 举例；如果自定义了安装目录，请替换路径。
+Cargo 默认安装到 `~/.cargo/bin/sysline`。下文命令按 `~/.cargo/bin/sysline` 举例；如果将预编译程序安装到了 `~/.local/bin/sysline` 或其他目录，请替换为实际路径。
 
 ## 配置向导
 

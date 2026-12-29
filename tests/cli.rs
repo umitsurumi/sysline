@@ -86,18 +86,43 @@ fn configure_refuses_non_interactive_input_without_writing_configuration() {
 }
 
 #[test]
-fn help_and_unknown_arguments_never_run_the_status_sampler() {
+fn help_version_and_unknown_arguments_never_run_the_status_sampler() {
+    let expected_version = format!("sysline {}\n", env!("CARGO_PKG_VERSION"));
     for (locale, expected) in [("en_US.UTF-8", "Usage"), ("zh_CN.UTF-8", "用法")] {
         let directory = ConfigDir::new();
-        let help = directory
-            .command()
-            .env("LC_ALL", locale)
-            .arg("--help")
-            .output()
-            .unwrap();
-        assert!(help.status.success());
-        assert!(String::from_utf8(help.stdout).unwrap().contains(expected));
-        for arguments in [vec!["unknown"], vec!["configure", "unexpected"]] {
+        for flag in ["--help", "-h"] {
+            let started = Instant::now();
+            let help = directory
+                .command()
+                .env("LC_ALL", locale)
+                .arg(flag)
+                .output()
+                .unwrap();
+            assert!(help.status.success());
+            let stdout = String::from_utf8(help.stdout).unwrap();
+            assert!(stdout.contains(expected), "{stdout:?}");
+            assert!(stdout.contains("--version"), "{stdout:?}");
+            assert!(help.stderr.is_empty());
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+        for flag in ["--version", "-V"] {
+            let started = Instant::now();
+            let version = directory
+                .command()
+                .env("LC_ALL", locale)
+                .arg(flag)
+                .output()
+                .unwrap();
+            assert!(version.status.success());
+            assert_eq!(String::from_utf8(version.stdout).unwrap(), expected_version);
+            assert!(version.stderr.is_empty());
+            assert!(started.elapsed() < Duration::from_secs(1));
+        }
+        for arguments in [
+            vec!["unknown"],
+            vec!["configure", "unexpected"],
+            vec!["--version", "extra"],
+        ] {
             let output = directory
                 .command()
                 .env("LC_ALL", locale)

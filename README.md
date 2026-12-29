@@ -14,13 +14,37 @@ Tested on macOS and Linux.
 
 ## Installation
 
-Requires Rust (including Cargo) and tmux. Download or clone this repository, then run from the repository directory:
+Requires tmux. Download a prebuilt binary or build from source with Cargo.
+
+### Prebuilt binaries (recommended)
+
+Download the archive for your platform (and `SHA256SUMS` to verify) from [GitHub Releases](https://github.com/umitsurumi/sysline/releases):
+
+| Platform | Architecture | Archive suffix |
+| --- | --- | --- |
+| macOS | Apple Silicon (`arm64`) | `aarch64-apple-darwin.tar.gz` |
+| macOS | Intel (`x86_64`) | `x86_64-apple-darwin.tar.gz` |
+| Linux | `x86_64` (static) | `x86_64-unknown-linux-musl.tar.gz` |
+| Linux | `arm64` (static) | `aarch64-unknown-linux-musl.tar.gz` |
+
+Extract the archive and place `sysline` in a directory on your `PATH` (or another fixed path such as `~/.local/bin`):
+
+```sh
+mkdir -p ~/.local/bin
+tar -xzf sysline-v1.0.0-<target>.tar.gz
+cp sysline-v1.0.0-<target>/sysline ~/.local/bin/sysline
+~/.local/bin/sysline --version
+```
+
+### Build from source
+
+Requires Rust (including Cargo). Download or clone this repository, then run from the repository directory:
 
 ```sh
 cargo install --path . --locked
 ```
 
-The commands below assume Cargo's default installation directory, `~/.cargo/bin`. Adjust the path if you use a different directory.
+Cargo installs to `~/.cargo/bin/sysline` by default. The examples below assume `~/.cargo/bin/sysline`; replace the path if you installed a prebuilt binary to `~/.local/bin/sysline` or another location.
 
 ## Setup wizard
 
